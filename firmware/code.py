@@ -30,7 +30,7 @@ from adafruit_hid.keycode import Keycode
 
 import mixpad_settings
 
-FW_VERSION = "1.3"
+FW_VERSION = "1.4"
 
 # --------------------------------------------------------------------------
 # Wiring - fixed by the build
@@ -264,6 +264,7 @@ state = {
     "volumes": [None, None, None, None],
     "muted": [False, False, False, False],
     "mic": None,          # True = muted, False = live, None = unknown / no mic
+    "mic_name": None,     # active microphone's name, sent by the PC when switching between mics
     "last_rx": -HOST_TIMEOUT_MS,
     "quiet_until": None,  # while set, keys and the master knob only report to the PC (key finder)
 }
@@ -295,6 +296,9 @@ def handle_host_line(line):
         elif parts[0] == "QUIET" and len(parts) == 2:
             # Settings page "rearrange keys": report presses without acting on them, for at most 60 s.
             state["quiet_until"] = ticks_ms() + QUIET_MAX_MS if parts[1] == "1" else None
+        elif parts[0] == "MICNAME" and len(parts) >= 2:
+            name = line[8:].strip()
+            state["mic_name"] = None if name in ("", "-") else name[:16]
         elif parts[0] == "MIC" and len(parts) == 2:
             mic = {"1": True, "0": False}.get(parts[1])
             if mic is not None and state["mic"] is not None and mic != state["mic"]:
@@ -339,9 +343,12 @@ def host_online():
 
 def screen_lines():
     if not host_online():
-        return ["PC app offline", "Master knob + keys", "still work.", "", "Start macropad_host"]
+        return ["PC app offline", "Master knob + keys", "still work.", "", "Start the PC app"]
     mic = state["mic"]
-    header = ">>> MIC MUTED <<<" if mic is True else ("MIC live" if mic is False else "MIC: none found")
+    # Yellow mic line: wording from the settings page (Screen > Mic line text).
+    text = SETTINGS["screen"]
+    template = text["mic_muted"] if mic is True else (text["mic_live"] if mic is False else text["mic_none"])
+    header = template.replace("{name}", state["mic_name"] or "live")[:21]
     rows = [header]
     for ch in SETTINGS["layout"]["knobs"]:   # app rows in the knobs' left-to-right order
         rows.append(channel_row(state["names"][ch], state["volumes"][ch], state["muted"][ch]))

@@ -110,8 +110,8 @@ The full parts list with quantities and the tools needed is in [docs/BUILD.md](d
 The host app serves a settings page on http://localhost:8765 (only reachable from your own PC).
 Click a part of the pad to change it:
 
-- **Keys**: mic mute, a media key, a shortcut (with a "record" button), typing a text, opening a
-  program/file/URL on the PC, or nothing. Pressing a key on the pad selects it on the page.
+- **Keys**: mic mute, switching between microphones, a media key, a shortcut (with a "record"
+  button), typing a text, opening a program/file/URL on the PC, or nothing. Pressing a key on the pad selects it on the page.
 - **App knobs**: the name on the screen and the apps each one controls, with the apps currently
   playing audio offered as suggestions. Volume step, direction and clicks-per-step.
 - **Master knob**: direction, and what pushing it does (any key action).
@@ -144,6 +144,7 @@ ASCII lines ending in `\n`.
 | pad → PC | `B <n>` | any button pressed (0–7 keys, 8–11 app knob pushes, 12 master push), for the settings page |
 | PC → pad | `V <ch> <vol\|-> <muted> <label>` | channel state, `-` = app not running |
 | PC → pad | `MIC <1\|0\|->` | mic muted / live / none |
+| PC → pad | `MICNAME <name\|->` | name of the active microphone, shown with the mic state (firmware 1.4+) |
 | PC → pad | `QUIET <1\|0>` | key finder: buttons only report, without acting (switches itself off after 60 s) |
 
 The PC sends the full state every second (heartbeat). The pad shows "PC app offline" after 5 s of silence.

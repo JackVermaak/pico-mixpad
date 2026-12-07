@@ -24,6 +24,8 @@ pub struct Config {
     pub pc_actions: Vec<(String, String)>,
     pub web_port: u16,
     pub pad_drive: String,
+    /// Microphone IDs a "Switch mic" key cycles through, in order.
+    pub mic_switch: Vec<String>,
 }
 
 impl Default for Config {
@@ -44,6 +46,7 @@ impl Default for Config {
             pc_actions: Vec::new(),
             web_port: 8765,
             pad_drive: "auto".into(),
+            mic_switch: Vec::new(),
         }
     }
 }
@@ -67,6 +70,8 @@ struct RawConfig {
     step_percent: Option<f64>,
     web_port: Option<u16>,
     pad_drive: Option<String>,
+    #[serde(default)]
+    mic_switch: Vec<String>,
     #[serde(default)]
     channel: Vec<RawChannel>,
     #[serde(default)]
@@ -101,6 +106,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
         pc_actions,
         web_port: raw.web_port.unwrap_or(8765),
         pad_drive: raw.pad_drive.unwrap_or_else(|| "auto".into()),
+        mic_switch: raw.mic_switch,
     })
 }
 
@@ -143,11 +149,20 @@ pub fn dump(cfg: &Config) -> String {
         format!("web_port = {}", cfg.web_port),
         format!("pad_drive = {}", toml_str(&cfg.pad_drive)),
         String::new(),
+    ];
+    if !cfg.mic_switch.is_empty() {
+        let ids: Vec<String> = cfg.mic_switch.iter().map(|i| toml_str(i)).collect();
+        lines.push("# Microphones a \"Switch mic\" key cycles through (Windows device IDs; set in the settings page).".into());
+        lines.push(format!("mic_switch = [{}]", ids.join(", ")));
+        lines.push(String::new());
+    }
+    lines.extend([
+
         "# Four app knobs, left to right. \"label\" is shown on the OLED (first 7 characters).".into(),
         "# \"apps\" lists process names as shown in Task Manager > Details, plus these specials:".into(),
         "#   \"@focused\"  the app in the foreground window".into(),
-        "#   \"@system\"   Windows system sounds".into(),
-    ];
+        "#   \"@system\"   Windows system sounds".to_string(),
+    ]);
     for ch in &cfg.channels {
         let apps: Vec<String> = ch.apps.iter().map(|a| toml_str(a)).collect();
         lines.push(String::new());
@@ -225,6 +240,7 @@ mod tests {
             step_percent: 2.5,
             web_port: 9000,
             pad_drive: "E:\\".into(),
+            mic_switch: vec!["{0.0.1.00000000}.{aaaa}".into(), "{0.0.1.00000000}.{bbbb}".into()],
             channels: vec![
                 Channel { label: "Ga\"me".into(), apps: vec!["cs2.exe".into(), "@focused".into()] },
                 Channel { label: "B".into(), apps: vec![] },

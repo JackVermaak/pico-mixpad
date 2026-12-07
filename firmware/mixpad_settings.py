@@ -29,6 +29,10 @@ DEFAULTS = {
         "off_after_s": 600,
         "dim_level": 0.05,
         "address": 0x3C,
+        # The yellow mic line. {name} = the active microphone (or "live" if you don't switch mics).
+        "mic_live": "Mic: {name}",
+        "mic_muted": "Mic: muted",
+        "mic_none": "Mic: none found",
     },
     "mic_led_offline": "off",   # "off" or "blink"
     # Where each key and app knob sits on the pad: position -> wiring number (key 0 = GP0).
@@ -39,6 +43,7 @@ DEFAULTS = {
 
 ACTION_TYPES = ("mic", "media", "keys", "text", "pc", "none")
 TEXT_MAX = 64
+SCREEN_TEXT_MAX = 24
 
 
 def _copy(value):
@@ -128,6 +133,11 @@ def normalise(raw, keycode=None, media=None):
         s["dim_level"] = _num(screen_raw.get("dim_level"), s["dim_level"], 0.0, 1.0, float)
         if screen_raw.get("address") in (0x3C, 0x3D):
             s["address"] = screen_raw["address"]
+        for name in ("mic_live", "mic_muted", "mic_none"):
+            text = screen_raw.get(name)
+            if isinstance(text, str) and 0 < len(text) <= SCREEN_TEXT_MAX \
+                    and all(32 <= ord(c) <= 126 for c in text):
+                s[name] = text
     return out
 
 

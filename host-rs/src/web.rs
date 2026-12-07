@@ -88,6 +88,7 @@ pub fn config_to_json(cfg: &Config) -> Value {
         "pcActions": actions,
         "padDrive": cfg.pad_drive,
         "webPort": cfg.web_port,
+        "micSwitch": cfg.mic_switch,
     })
 }
 
@@ -132,6 +133,19 @@ pub fn json_to_config(d: &Value, base: &Config) -> Result<Config, String> {
             }
         }
     }
+    let mic_switch = match d.get("micSwitch") {
+        None => base.mic_switch.clone(),
+        Some(v) => {
+            let ids = v.as_array().ok_or("micSwitch must be a list")?;
+            if ids.len() > 8 {
+                return Err("choose at most 8 microphones to switch between".into());
+            }
+            ids.iter()
+                .map(|i| i.as_str().filter(|s| !s.is_empty() && s.len() <= 300).map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("bad microphone ID")?
+        }
+    };
     let text = |name: &str, fallback: &str| -> String {
         let v = d.get(name).and_then(Value::as_str).unwrap_or(fallback).trim();
         if v.is_empty() { "auto".into() } else { v.to_string() }
@@ -143,6 +157,7 @@ pub fn json_to_config(d: &Value, base: &Config) -> Result<Config, String> {
         pc_actions,
         web_port: base.web_port,
         pad_drive: text("padDrive", &base.pad_drive),
+        mic_switch,
     })
 }
 

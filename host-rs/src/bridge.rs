@@ -11,6 +11,8 @@ use crate::status::{Level, Shared};
 
 pub const STATE_PUSH: Duration = Duration::from_secs(1); // full refresh, doubles as heartbeat
 pub const MIN_PUSH_GAP: Duration = Duration::from_millis(50); // at most 20 refreshes/s after events
+/// The "Open on PC" target that switches microphone instead of opening something.
+pub const SWITCH_MIC: &str = "@switch-mic";
 
 /// A line-based link to the pad (the serial port, or a fake in tests).
 pub trait Link {
@@ -69,15 +71,35 @@ impl<'a, L: Link, A: Audio + ?Sized> Bridge<'a, L, A> {
                 log::info!("mic {}", match state { Some(true) => "muted", Some(false) => "live", None => "not found" });
                 true
             }
-            KeyAction(key) => {
-                match self.config.pc_action(&key).map(str::to_string) {
-                    Some(target) => (self.opener)(&target),
-                    None => log::info!("key {key} has no PC action set"),
+            KeyAction(key) => match self.config.pc_action(&key).map(str::to_string) {
+                Some(target) if target == SWITCH_MIC => self.switch_mic(),
+                Some(target) => {
+                    (self.opener)(&target);
+                    false
                 }
-                false
-            }
+                None => {
+                    log::info!("key {key} has no PC action set");
+                    false
+                }
+            },
             _ => false,
         }
+    }
+
+    /// Makes the next microphone in the configured cycle the Windows default.
+    fn switch_mic(&mut self) -> bool {
+        let current = self.audio.default_mic().map(|d| d.id);
+        let Some(next) = crate::audio::next_in_cycle(&self.config.mic_switch, current.as_deref()).cloned() else {
+            log::info!("switch mic: no microphones chosen in the settings page");
+            return false;
+        };
+        if self.audio.set_default_mic(&next) {
+            let name = self.audio.mic_devices().into_iter().find(|d| d.id == next).map(|d| d.name);
+            log::info!("microphone: {}", name.as_deref().unwrap_or(&next));
+        } else {
+            log::warn!("switch mic: Windows refused {next}");
+        }
+        true
     }
 
     pub fn push_state(&mut self) -> io::Result<()> {
@@ -90,13 +112,20 @@ impl<'a, L: Link, A: Audio + ?Sized> Bridge<'a, L, A> {
         }
         let mic = self.audio.mic_muted();
         out.push_str(&protocol::mic_line(mic));
+        let default_mic = self.audio.default_mic();
+        // The mic's name only matters on screen when the user switches between microphones.
+        let shown = if self.config.mic_switch.len() >= 2 { default_mic.as_ref().map(|d| d.name.as_str()) } else { None };
+        out.push_str(&protocol::mic_name_line(shown));
         self.link.write(out.as_bytes())?;
         self.last_push = Some(Instant::now());
         let apps = self.audio.session_names();
+        let mics = self.audio.mic_devices();
         let mut st = self.status.lock();
         st.levels = levels;
         st.mic = mic;
         st.audio_apps = apps;
+        st.mic_devices = mics;
+        st.mic_default = default_mic.map(|d| d.id);
         Ok(())
     }
 
@@ -148,6 +177,7 @@ mod tests {
         nudges: Vec<(Vec<String>, f64)>,
         mutes: Vec<Vec<String>>,
         mic: bool,
+        default_mic: Option<String>,
     }
 
     impl Audio for FakeAudio {
@@ -169,6 +199,17 @@ mod tests {
         }
         fn session_names(&mut self) -> Vec<String> {
             vec!["cs2.exe".into()]
+        }
+        fn mic_devices(&mut self) -> Vec<crate::audio::MicDevice> {
+            ["headset", "desk"].iter().map(|i| crate::audio::MicDevice { id: i.to_string(), name: format!("{i} mic") }).collect()
+        }
+        fn default_mic(&mut self) -> Option<crate::audio::MicDevice> {
+            let id = self.default_mic.clone()?;
+            Some(crate::audio::MicDevice { name: format!("{id} mic"), id })
+        }
+        fn set_default_mic(&mut self, id: &str) -> bool {
+            self.default_mic = Some(id.to_string());
+            true
         }
     }
 
@@ -219,6 +260,22 @@ mod tests {
             b.step().unwrap();
         }
         assert_eq!(opened, vec!["notepad.exe".to_string()]);
+    }
+
+    #[test]
+    fn switch_mic_key_cycles_the_default_microphone() {
+        let mut audio = FakeAudio { default_mic: Some("headset".into()), ..Default::default() };
+        let mut cfg = config();
+        cfg.pc_actions = vec![("6".into(), SWITCH_MIC.into())];
+        cfg.mic_switch = vec!["headset".into(), "desk".into()];
+        let status = Shared::default();
+        {
+            let mut b = Bridge::new(link(&["K 6"]), &mut audio, cfg, status.clone(), Box::new(|_| panic!("must not open")));
+            b.step().unwrap();
+            assert!(b.link.written.contains("MICNAME desk mic\n"), "{}", b.link.written);
+        }
+        assert_eq!(audio.default_mic.as_deref(), Some("desk"));
+        assert_eq!(status.lock().mic_default.as_deref(), Some("desk"));
     }
 
     #[test]

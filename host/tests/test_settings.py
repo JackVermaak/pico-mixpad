@@ -40,7 +40,8 @@ def test_valid_values_are_kept_and_bad_ones_dropped():
         "master_push": {"type": "pc"},
         "encoder_divisor": 2, "master_reversed": True, "app_reversed": "yes",
         "screen": {"rotation": 90, "mic_row": "top", "dim_after_s": True, "off_after_s": 30,
-                   "dim_level": 2, "address": 0x3D},
+                   "dim_level": 2, "address": 0x3D, "mic_live": "Talking on {name}", "mic_muted": "",
+                   "mic_none": "x" * 25},
         "mic_led_offline": "blink",
     }
     out = ms.normalise(raw, hid_names.KEYCODE, hid_names.MEDIA_CODE)
@@ -50,7 +51,8 @@ def test_valid_values_are_kept_and_bad_ones_dropped():
     assert out["master_push"] == {"type": "pc"}
     assert out["encoder_divisor"] == 2 and out["master_reversed"] is True and out["app_reversed"] is False
     assert out["screen"] == {"rotation": 180, "mic_row": "top", "dim_after_s": 60, "off_after_s": 30,
-                             "dim_level": 0.05, "address": 0x3D}
+                             "dim_level": 0.05, "address": 0x3D, "mic_live": "Talking on {name}",
+                             "mic_muted": "Mic: muted", "mic_none": "Mic: none found"}
     assert out["mic_led_offline"] == "blink"
 
 

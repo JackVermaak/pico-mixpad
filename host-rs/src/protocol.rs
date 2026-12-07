@@ -15,6 +15,7 @@
 //!   `V <ch> <volume|-> <muted> <label>`   one app channel; `-` = app not running
 //!   `MIC <1|0|->`                         mic muted / live / no microphone
 //!   `QUIET <1|0>`                         key finder: buttons only report (max 60 s)
+//!   `MICNAME <name|->`                    name of the active microphone (shown with the mic state)
 
 pub const HANDSHAKE: &str = "?\n";
 pub const LABEL_MAX: usize = 10;
@@ -69,6 +70,31 @@ pub fn mic_line(muted: Option<bool>) -> String {
     }
 }
 
+/// Windows names microphones "<kind> (<device>)", e.g. "Microphone (Shure MV7)" or
+/// "Headset Microphone (Arctis Nova 7)". The screen shows just the device: "Shure MV7".
+pub fn short_mic_name(name: &str) -> &str {
+    let name = name.trim();
+    match (name.find(" ("), name.ends_with(')')) {
+        (Some(open), true) if open > 0 && name.len() > open + 3 => &name[open + 2..name.len() - 1],
+        _ => name,
+    }
+}
+
+/// Up to 16 characters fit next to "Mic: " on the OLED.
+pub fn mic_name_line(name: Option<&str>) -> String {
+    match name.map(|n| clean_label_n::<16>(short_mic_name(n))) {
+        Some(n) if n != "?" => format!("MICNAME {n}\n"),
+        _ => "MICNAME -\n".to_string(),
+    }
+}
+
+fn clean_label_n<const N: usize>(label: &str) -> String {
+    let cleaned: String = label.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).collect();
+    let cut: String = cleaned.trim().chars().take(N).collect();
+    let cut = cut.trim_end().to_string();
+    if cut.is_empty() { "?".to_string() } else { cut }
+}
+
 pub fn quiet_line(on: bool) -> String {
     if on { "QUIET 1\n".to_string() } else { "QUIET 0\n".to_string() }
 }
@@ -104,5 +130,9 @@ mod tests {
         assert_eq!(mic_line(None), "MIC -\n");
         assert_eq!(clean_label("  Spötify\n  very long name "), "Sptify  ve");
         assert_eq!(clean_label("\u{1F3AE}"), "?");
+        assert_eq!(mic_name_line(Some("Microphone (Shure MV7)")), "MICNAME Shure MV7\n");
+        assert_eq!(mic_name_line(Some("Headset Microphone (Arctis Nova 7 Wireless)")), "MICNAME Arctis Nova 7 Wi\n");
+        assert_eq!(mic_name_line(Some("Yeti Stereo Microphone")), "MICNAME Yeti Stereo Micr\n");
+        assert_eq!(mic_name_line(None), "MICNAME -\n");
     }
 }

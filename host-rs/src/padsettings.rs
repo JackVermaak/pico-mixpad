@@ -4,6 +4,7 @@
 use serde_json::{json, Map, Value};
 
 pub const TEXT_MAX: usize = 64;
+pub const SCREEN_TEXT_MAX: usize = 24;
 
 pub fn defaults() -> Value {
     json!({
@@ -28,7 +29,10 @@ pub fn defaults() -> Value {
             "dim_after_s": 60,
             "off_after_s": 600,
             "dim_level": 0.05,
-            "address": 60
+            "address": 60,
+            "mic_live": "Mic: {name}",
+            "mic_muted": "Mic: muted",
+            "mic_none": "Mic: none found"
         },
         "mic_led_offline": "off",
         "layout": {"keys": [0, 1, 2, 3, 4, 5, 6, 7], "knobs": [0, 1, 2, 3]}
@@ -218,6 +222,14 @@ pub fn normalise(raw: &Value) -> Value {
         if let Some(a) = s.get("address").and_then(Value::as_i64).filter(|a| [0x3C, 0x3D].contains(a)) {
             screen.insert("address".into(), json!(a));
         }
+        for name in ["mic_live", "mic_muted", "mic_none"] {
+            if let Some(t) = s.get(name).and_then(Value::as_str) {
+                let n = t.chars().count();
+                if n > 0 && n <= SCREEN_TEXT_MAX && t.chars().all(|c| (' '..='~').contains(&c)) {
+                    screen.insert(name.into(), json!(t));
+                }
+            }
+        }
     }
     out
 }
@@ -242,7 +254,8 @@ mod tests {
             "master_push": {"type": "pc"},
             "encoder_divisor": 2, "master_reversed": true, "app_reversed": "yes",
             "screen": {"rotation": 90, "mic_row": "top", "dim_after_s": true, "off_after_s": 30,
-                       "dim_level": 2, "address": 61},
+                       "dim_level": 2, "address": 61, "mic_live": "Talking on {name}", "mic_muted": "",
+                       "mic_none": "x".repeat(25)},
             "mic_led_offline": "blink",
         });
         let out = normalise(&raw);
@@ -257,7 +270,8 @@ mod tests {
         assert_eq!(out["master_reversed"], true);
         assert_eq!(out["app_reversed"], false);
         assert_eq!(out["screen"], json!({"rotation": 180, "mic_row": "top", "dim_after_s": 60,
-            "off_after_s": 30, "dim_level": 0.05, "address": 61}));
+            "off_after_s": 30, "dim_level": 0.05, "address": 61, "mic_live": "Talking on {name}",
+            "mic_muted": "Mic: muted", "mic_none": "Mic: none found"}));
         assert_eq!(out["mic_led_offline"], "blink");
     }
 
@@ -275,7 +289,8 @@ mod tests {
         // firmware/mixpad_settings.py is the reference; check the values that are easy to drift.
         let py = include_str!("../../firmware/mixpad_settings.py");
         for needle in ["\"rotation\": 180", "\"dim_after_s\": 60", "\"off_after_s\": 600", "\"encoder_divisor\": 4",
-                       "\"master_max_steps\": 10", "\"dim_level\": 0.05", "{\"type\": \"keys\", \"keys\": [\"GUI\", \"SHIFT\", \"S\"]}"] {
+                       "\"master_max_steps\": 10", "\"dim_level\": 0.05",
+                       "\"mic_live\": \"Mic: {name}\"", "\"mic_muted\": \"Mic: muted\"", "\"mic_none\": \"Mic: none found\"", "{\"type\": \"keys\", \"keys\": [\"GUI\", \"SHIFT\", \"S\"]}"] {
             assert!(py.contains(needle), "firmware default changed: {needle}");
         }
     }

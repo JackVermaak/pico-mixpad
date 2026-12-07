@@ -18,6 +18,34 @@ pub trait Audio {
     fn toggle_mic(&mut self) -> Option<bool>;
     /// Process names of apps with an audio session, for the settings page suggestions.
     fn session_names(&mut self) -> Vec<String>;
+
+    /// Active microphones (recording devices).
+    fn mic_devices(&mut self) -> Vec<MicDevice> {
+        Vec::new()
+    }
+    /// The Windows default microphone.
+    fn default_mic(&mut self) -> Option<MicDevice> {
+        None
+    }
+    /// Make this microphone the Windows default. True on success.
+    fn set_default_mic(&mut self, _id: &str) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// The microphone after the current default in `cycle` (the first one if the default isn't in it).
+pub fn next_in_cycle<'a>(cycle: &'a [String], current: Option<&str>) -> Option<&'a String> {
+    if cycle.is_empty() {
+        return None;
+    }
+    let pos = current.and_then(|c| cycle.iter().position(|id| id == c));
+    Some(&cycle[pos.map_or(0, |p| (p + 1) % cycle.len())])
 }
 
 /// Stand-in used where Windows audio isn't available (tests, non-Windows builds).
@@ -43,26 +71,86 @@ impl Audio for NoAudio {
 #[cfg(windows)]
 pub use self::win::WindowsAudio;
 
+#[cfg(test)]
+mod tests {
+    use super::next_in_cycle;
+
+    #[test]
+    fn cycles_through_the_chosen_mics() {
+        let c: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        assert_eq!(next_in_cycle(&c, Some("a")).map(String::as_str), Some("b"));
+        assert_eq!(next_in_cycle(&c, Some("c")).map(String::as_str), Some("a"));
+        assert_eq!(next_in_cycle(&c, Some("other")).map(String::as_str), Some("a"));
+        assert_eq!(next_in_cycle(&c, None).map(String::as_str), Some("a"));
+        assert_eq!(next_in_cycle(&[], Some("a")), None);
+    }
+}
+
 #[cfg(windows)]
+#[allow(non_snake_case)] // COM method names follow the Windows headers
 mod win {
     use std::time::{Duration, Instant};
 
-    use windows::core::{Interface, PWSTR};
+    use std::ffi::c_void;
+
+    use windows::core::{interface, Interface, IUnknown, IUnknown_Vtbl, GUID, HRESULT, PCWSTR, PWSTR};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, S_OK};
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-        ISimpleAudioVolume, MMDeviceEnumerator,
+        eCapture, eCommunications, eConsole, eMultimedia, eRender, ERole, IAudioSessionControl2,
+        IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+        DEVICE_STATE_ACTIVE,
     };
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
+    };
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-    use super::Audio;
+    use super::{Audio, MicDevice};
+
+    // Windows has no documented way to change the default device. Every tool that does it
+    // (Windows' own Sound settings, SoundSwitch, AudioDeviceCmdlets) uses this undocumented
+    // interface, which has been stable since Windows 7. Only SetDefaultEndpoint is called;
+    // the earlier methods are declared so it lands in the right vtable slot.
+    const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+    #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    unsafe trait IPolicyConfig: IUnknown {
+        fn GetMixFormat(&self, id: PCWSTR, format: *mut *mut c_void) -> HRESULT;
+        fn GetDeviceFormat(&self, id: PCWSTR, default: i32, format: *mut *mut c_void) -> HRESULT;
+        fn ResetDeviceFormat(&self, id: PCWSTR) -> HRESULT;
+        fn SetDeviceFormat(&self, id: PCWSTR, endpoint: *mut c_void, mix: *mut c_void) -> HRESULT;
+        fn GetProcessingPeriod(&self, id: PCWSTR, default: i32, period: *mut i64, min: *mut i64) -> HRESULT;
+        fn SetProcessingPeriod(&self, id: PCWSTR, period: *mut i64) -> HRESULT;
+        fn GetShareMode(&self, id: PCWSTR, mode: *mut c_void) -> HRESULT;
+        fn SetShareMode(&self, id: PCWSTR, mode: *mut c_void) -> HRESULT;
+        fn GetPropertyValue(&self, id: PCWSTR, fx: i32, key: *const c_void, value: *mut c_void) -> HRESULT;
+        fn SetPropertyValue(&self, id: PCWSTR, fx: i32, key: *const c_void, value: *mut c_void) -> HRESULT;
+        fn SetDefaultEndpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+        fn SetEndpointVisibility(&self, id: PCWSTR, visible: i32) -> HRESULT;
+    }
+
+    fn device_info(device: &IMMDevice) -> Option<MicDevice> {
+        unsafe {
+            let raw = device.GetId().ok()?;
+            let id = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0 as *const c_void));
+            let name = device
+                .OpenPropertyStore(STGM_READ)
+                .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let id = id?;
+            Some(MicDevice { name: if name.is_empty() { id.clone() } else { name }, id })
+        }
+    }
 
     const SESSION_CACHE: Duration = Duration::from_secs(1);
+    const MIC_CACHE: Duration = Duration::from_secs(3);
 
     struct Session {
         /// Lower-case process name; None for the system sounds session.
@@ -74,6 +162,8 @@ mod win {
         enumerator: IMMDeviceEnumerator,
         sessions: Vec<Session>,
         listed: Option<Instant>,
+        mics: Vec<MicDevice>,
+        mics_listed: Option<Instant>,
     }
 
     pub fn process_name(pid: u32) -> Option<String> {
@@ -107,7 +197,7 @@ mod win {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                Ok(WindowsAudio { enumerator, sessions: Vec::new(), listed: None })
+                Ok(WindowsAudio { enumerator, sessions: Vec::new(), listed: None, mics: Vec::new(), mics_listed: None })
             }
         }
 
@@ -166,6 +256,16 @@ mod win {
                 })
                 .map(|s| s.volume.clone())
                 .collect()
+        }
+
+        fn list_mics(&self) -> Vec<MicDevice> {
+            unsafe {
+                let Ok(list) = self.enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else {
+                    return Vec::new();
+                };
+                let count = list.GetCount().unwrap_or(0);
+                (0..count).filter_map(|i| list.Item(i).ok()).filter_map(|d| device_info(&d)).collect()
+            }
         }
 
         fn mic(&self) -> Option<IAudioEndpointVolume> {
@@ -229,6 +329,38 @@ mod win {
             names.sort();
             names.dedup();
             names
+        }
+
+        fn mic_devices(&mut self) -> Vec<MicDevice> {
+            if self.mics_listed.map_or(true, |t| t.elapsed() > MIC_CACHE) {
+                self.mics = self.list_mics();
+                self.mics_listed = Some(Instant::now());
+            }
+            self.mics.clone()
+        }
+
+        fn default_mic(&mut self) -> Option<MicDevice> {
+            unsafe {
+                let device = self.enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
+                device_info(&device)
+            }
+        }
+
+        fn set_default_mic(&mut self, id: &str) -> bool {
+            let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                let policy: IPolicyConfig = match CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        log::warn!("can't change the default microphone: {e}");
+                        return false;
+                    }
+                };
+                // Same as Windows' "Set as default device": all three roles.
+                [eConsole, eMultimedia, eCommunications]
+                    .into_iter()
+                    .all(|role| policy.SetDefaultEndpoint(PCWSTR(wide.as_ptr()), role).is_ok())
+            }
         }
     }
 }

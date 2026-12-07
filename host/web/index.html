@@ -236,7 +236,9 @@ function actionLabel(a, keyId) {
     case "media": return MEDIA_LABEL[a.code] || a.code;
     case "keys": return comboText(a.keys);
     case "text": return "“" + a.text + "”";
-    case "pc": return host.pcActions[keyId] ? "Open " + baseName(host.pcActions[keyId]) : "Open… (not set)";
+    case "pc":
+      if (host.pcActions[keyId] === SWITCH_MIC) return "Switch mic";
+      return host.pcActions[keyId] ? "Open " + baseName(host.pcActions[keyId]) : "Open… (not set)";
     default: return "Nothing";
   }
 }
@@ -314,7 +316,17 @@ function paintOled(cv, k) {
   const st = S.status, live = st.connected && st.levels && st.levels.length === 4;
   const sample = [{ volume: 72, muted: false }, { volume: 55, muted: false }, { volume: 40, muted: false }, { volume: null, muted: false }];
   const mic = live ? st.mic : false;
-  const lines = [mic === true ? ">>> MIC MUTED <<<" : mic === false ? "MIC live" : "MIC: none found"];
+  // Same wording as the firmware (code.py screen_lines) and host-rs short_mic_name().
+  const micDev = (st.mic_devices || []).find(d => d.id === st.mic_default);
+  let micName = "live";
+  if (host.micSwitch.length >= 2 && micDev) {
+    const m = micDev.name.trim().match(/^.+? \((.+)\)$/);
+    micName = (m ? m[1] : micDev.name).replace(/[^\x20-\x7e]/g, "").trim().slice(0, 16).trim() || "live";
+  }
+  const sc = pad.screen;
+  const header = (mic === true ? sc.mic_muted : mic === false ? sc.mic_live : sc.mic_none)
+    .replace("{name}", micName).slice(0, 21);
+  const lines = [header];
   pad.layout.knobs.forEach(i => {        // rows follow the knobs left to right, like the firmware
     const lv = live ? st.levels[i] : sample[i];
     lines.push(channelRow(host.channels[i].label, lv.volume, lv.muted));
@@ -360,18 +372,51 @@ function toggle(text, checked, onchange, help) {
     help ? h("div", { class: "help" }, help) : null);
 }
 
-const ACTION_TYPES = [["mic", "Mic mute"], ["media", "Media"], ["keys", "Shortcut"], ["text", "Type text"], ["pc", "Open on PC"], ["none", "Nothing"]];
+const ACTION_TYPES = [["mic", "Mic mute"], ["micswitch", "Switch mic"], ["media", "Media"], ["keys", "Shortcut"],
+  ["text", "Type text"], ["pc", "Open on PC"], ["none", "Nothing"]];
+// "Switch mic" is an "Open on PC" key whose PC action is this special value (the pad needs no change).
+const SWITCH_MIC = "@switch-mic";
+const uiType = (a, keyId) => a.type === "pc" && host.pcActions[keyId] === SWITCH_MIC ? "micswitch" : a.type;
+
+function micSwitchEditor() {
+  const devs = S.status.mic_devices;
+  const out = [h("label", { class: "f" }, "Microphones to switch between")];
+  if (!devs) {
+    out.push(h("div", { class: "note warn" }, "Needs the Windows app (pico-mixpad.exe). The Python app can't switch microphones."));
+    return out;
+  }
+  if (!devs.length) {
+    out.push(h("div", { class: "note warn" }, "Your microphones show up here while the pad is connected to the PC app."));
+  }
+  const known = devs.map(d => d.id);
+  devs.forEach(d => out.push(toggle(d.name + (d.id === S.status.mic_default ? "  (in use now)" : ""), host.micSwitch.includes(d.id), on => {
+    const keep = known.filter(id => id === d.id ? on : host.micSwitch.includes(id));
+    host.micSwitch = [...keep, ...host.micSwitch.filter(id => !known.includes(id))];   // keep unplugged ones
+    render();
+  })));
+  const missing = host.micSwitch.filter(id => !known.includes(id)).length;
+  if (missing) out.push(h("div", { class: "help" }, `${missing} ticked microphone${missing > 1 ? "s are" : " is"} unplugged right now and will be skipped.`));
+  if (devs.length && host.micSwitch.length < 2) out.push(h("div", { class: "note warn" }, "Tick at least two microphones."));
+  out.push(h("div", { class: "help" }, "Each press makes the next ticked microphone the Windows default, and the pad's screen shows its name. Mic mute always acts on the one in use. Apps must use the Default input: in Discord, Voice & Video → Input Device → Default."));
+  return out;
+}
 
 function actionEditor(action, keyId, set) {
   const wrap = h("div");
+  const kind = uiType(action, keyId);
   const setType = t => {
+    if (t === kind) return set(action);
     const fresh = { mic: { type: "mic" }, media: { type: "media", code: "PLAY_PAUSE" }, keys: { type: "keys", keys: ["F13"] },
       text: { type: "text", text: "" }, pc: { type: "pc" }, none: { type: "none" } }[t];
-    set(t === action.type ? action : fresh);
+    if (kind === "micswitch" || t === "pc") host.pcActions[keyId] = "";
+    if (t === "micswitch") { host.pcActions[keyId] = SWITCH_MIC; return set({ type: "pc" }); }
+    set(fresh);
   };
-  wrap.append(h("label", { class: "f" }, "Action"), seg(ACTION_TYPES, action.type, setType));
+  wrap.append(h("label", { class: "f" }, "Action"), seg(ACTION_TYPES, kind, setType));
 
-  if (action.type === "mic") {
+  if (kind === "micswitch") {
+    wrap.append(...micSwitchEditor());
+  } else if (action.type === "mic") {
     wrap.append(h("div", { class: "note" }, "Toggles the Windows default microphone. The LED turns red when muted. Needs the PC app."));
   } else if (action.type === "media") {
     const s = h("select", { onchange: e => set({ type: "media", code: e.target.value }) },
@@ -511,6 +556,13 @@ function screenEditor() {
     h("label", { class: "f" }, "Mic line"),
     seg([["auto", "In the yellow strip"], ["top", "Top"], ["bottom", "Bottom"]], sc.mic_row, v => { sc.mic_row = v; render(); }),
     h("div", { class: "help" }, "Yellow/blue screens have a fixed yellow strip along one edge; “In the yellow strip” puts the mic status there."),
+    h("div", { class: "section" }, h("h3", {}, "Mic line text"),
+      screenText("When the mic is live", "mic_live", "Mic: {name}"),
+      screenText("When the mic is muted", "mic_muted", "Mic: muted"),
+      screenText("When no microphone is found", "mic_none", "Mic: none found"),
+      h("div", { class: "help" }, "{name} is replaced by the active microphone's name (or “live” if you don't switch mics). Plain characters only; 21 fit on the line, so watch the preview above."),
+      h("div", { class: "btns" }, h("button", { class: "btn small", onclick: () => {
+        ["mic_live", "mic_muted", "mic_none"].forEach(k => sc[k] = S.defaults.screen[k]); render(); } }, "Reset to default"))),
     h("div", { class: "section" }, h("h3", {}, "Burn-in protection"),
       h("label", { class: "f" }, "Dim when idle"), timeSel(sc.dim_after_s, dimOpts, v => { sc.dim_after_s = v; updateDirty(); }),
       h("label", { class: "f" }, `Dimmed brightness: ${Math.round(sc.dim_level * 100)}%`),
@@ -523,6 +575,17 @@ function screenEditor() {
       seg([[60, "0x3C (most modules)"], [61, "0x3D"]], sc.address, v => { sc.address = v; render(); }),
       h("div", { class: "help" }, "Only change this if the screen stays dark.")),
   ];
+}
+
+function screenText(label, key, placeholder) {
+  const inp = h("input", { type: "text", maxlength: 24, value: pad.screen[key], placeholder,
+    oninput: e => {
+      const v = e.target.value;
+      const ok = v.length > 0 && /^[\x20-\x7e]*$/.test(v);
+      e.target.classList.toggle("invalid", !ok);
+      if (ok) { pad.screen[key] = v; drawOled(); updateDirty(); }
+    } });
+  return [h("label", { class: "f" }, label), inp];
 }
 
 function ledEditor() {
@@ -805,6 +868,7 @@ async function start() {
   const r = await fetch("/api/state");
   S = await r.json();
   indexOptions();
+  S.host.micSwitch = S.host.micSwitch || [];     // the Python app has no microphone switching
   host = clone(S.host); pad = clone(S.pad);
   saved = snapshot();
   drawPills(); render();

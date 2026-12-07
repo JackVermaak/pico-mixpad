@@ -6,6 +6,8 @@ It does everything the Python app in `../host` does, with the same serial protoc
 
 - per-app volume and mute for the four app knobs (Windows Core Audio)
 - mic mute and the red/green LED
+- **switching between microphones** with one key: each press makes the next chosen mic the
+  Windows default, and the pad's screen shows its name (Rust app only)
 - "Open on PC" keys
 - the settings page on http://localhost:8765, including the key finder
 - an icon in the notification area: left-click opens the settings page, right-click shows the

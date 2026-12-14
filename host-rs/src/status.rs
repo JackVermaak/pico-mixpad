@@ -28,6 +28,8 @@ pub struct Status {
     pub audio_apps: Vec<String>,
     pub mic_devices: Vec<crate::audio::MicDevice>,
     pub mic_default: Option<String>,
+    /// Microphones ticked for "Switch mic" that are unplugged or turned off right now.
+    pub mic_missing: Vec<crate::audio::MicDevice>,
     pub input: Option<Input>,
     /// Key finder (settings page "rearrange"): inputs are reported, not acted on, until then.
     pub identify_until: Option<Instant>,
@@ -65,6 +67,7 @@ impl Status {
             "audio_apps": self.audio_apps,
             "mic_devices": self.mic_devices.iter().map(|d| json!({"id": d.id, "name": d.name})).collect::<Vec<_>>(),
             "mic_default": self.mic_default,
+            "mic_missing": self.mic_missing.iter().map(|d| json!({"id": d.id, "name": d.name})).collect::<Vec<_>>(),
             "input": self.input.as_ref().map(|i| json!({"kind": i.kind, "n": i.n, "seq": i.seq})),
             "identifying": self.identifying(),
             "standalone": self.standalone,

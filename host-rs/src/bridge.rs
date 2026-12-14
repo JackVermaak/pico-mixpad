@@ -1,10 +1,11 @@
 //! One connected session: turns pad messages into audio changes and sends the state back to the
 //! OLED. Independent of the serial port and of Windows, so it is unit-tested with fakes.
 
+use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 
-use crate::audio::Audio;
+use crate::audio::{Audio, MicDevice};
 use crate::config::Config;
 use crate::protocol::{self, DeviceMessage};
 use crate::status::{Level, Shared};
@@ -29,11 +30,13 @@ pub struct Bridge<'a, L: Link, A: Audio + ?Sized> {
     pub opener: Box<dyn FnMut(&str) + 'a>,
     last_push: Option<Instant>,
     pub dirty: bool,
+    /// Names of chosen microphones that aren't connected, looked up once each.
+    missing_names: HashMap<String, String>,
 }
 
 impl<'a, L: Link, A: Audio + ?Sized> Bridge<'a, L, A> {
     pub fn new(link: L, audio: &'a mut A, config: Config, status: Shared, opener: Box<dyn FnMut(&str) + 'a>) -> Self {
-        Bridge { link, audio, config, status, opener, last_push: None, dirty: true }
+        Bridge { link, audio, config, status, opener, last_push: None, dirty: true, missing_names: HashMap::new() }
     }
 
     /// Act on one message. Returns true if the OLED should be refreshed now.
@@ -86,19 +89,29 @@ impl<'a, L: Link, A: Audio + ?Sized> Bridge<'a, L, A> {
         }
     }
 
-    /// Makes the next microphone in the configured cycle the Windows default.
+    /// Makes the next microphone in the configured cycle the Windows default, skipping ones that
+    /// are unplugged or turned off (and any Windows refuses) so one missing mic can't jam the key.
     fn switch_mic(&mut self) -> bool {
-        let current = self.audio.default_mic().map(|d| d.id);
-        let Some(next) = crate::audio::next_in_cycle(&self.config.mic_switch, current.as_deref()).cloned() else {
+        if self.config.mic_switch.is_empty() {
             log::info!("switch mic: no microphones chosen in the settings page");
             return false;
-        };
-        if self.audio.set_default_mic(&next) {
-            let name = self.audio.mic_devices().into_iter().find(|d| d.id == next).map(|d| d.name);
-            log::info!("microphone: {}", name.as_deref().unwrap_or(&next));
-        } else {
-            log::warn!("switch mic: Windows refused {next}");
         }
+        let current = self.audio.default_mic().map(|d| d.id);
+        let connected = self.audio.mic_devices();
+        let cycle = self.config.mic_switch.clone();
+        for id in crate::audio::switch_order(&cycle, current.as_deref()) {
+            let Some(device) = connected.iter().find(|d| &d.id == id) else {
+                let name = self.audio.mic_name(id).unwrap_or_else(|| id.clone());
+                log::info!("switch mic: skipping {name} (not connected)");
+                continue;
+            };
+            if self.audio.set_default_mic(id) {
+                log::info!("microphone: {}", device.name);
+                return true;
+            }
+            log::warn!("switch mic: Windows refused {}", device.name);
+        }
+        log::warn!("switch mic: none of the other chosen microphones are connected");
         true
     }
 
@@ -120,10 +133,25 @@ impl<'a, L: Link, A: Audio + ?Sized> Bridge<'a, L, A> {
         self.last_push = Some(Instant::now());
         let apps = self.audio.session_names();
         let mics = self.audio.mic_devices();
+        let missing: Vec<MicDevice> = self
+            .config
+            .mic_switch
+            .iter()
+            .filter(|id| !mics.iter().any(|d| &d.id == *id))
+            .map(|id| {
+                let audio = &mut *self.audio;
+                let name = self
+                    .missing_names
+                    .entry(id.clone())
+                    .or_insert_with(|| audio.mic_name(id).unwrap_or_else(|| "Unknown microphone".into()));
+                MicDevice { id: id.clone(), name: name.clone() }
+            })
+            .collect();
         let mut st = self.status.lock();
         st.levels = levels;
         st.mic = mic;
         st.audio_apps = apps;
+        st.mic_missing = missing;
         st.mic_devices = mics;
         st.mic_default = default_mic.map(|d| d.id);
         Ok(())
@@ -178,6 +206,8 @@ mod tests {
         mutes: Vec<Vec<String>>,
         mic: bool,
         default_mic: Option<String>,
+        /// Connected microphones that Windows won't make the default.
+        refuse: Vec<String>,
     }
 
     impl Audio for FakeAudio {
@@ -208,8 +238,14 @@ mod tests {
             Some(crate::audio::MicDevice { name: format!("{id} mic"), id })
         }
         fn set_default_mic(&mut self, id: &str) -> bool {
+            if self.refuse.iter().any(|r| r == id) {
+                return false;
+            }
             self.default_mic = Some(id.to_string());
             true
+        }
+        fn mic_name(&mut self, id: &str) -> Option<String> {
+            (id == "webcam").then(|| "Webcam mic".to_string())
         }
     }
 
@@ -276,6 +312,33 @@ mod tests {
         }
         assert_eq!(audio.default_mic.as_deref(), Some("desk"));
         assert_eq!(status.lock().mic_default.as_deref(), Some("desk"));
+    }
+
+    #[test]
+    fn switch_mic_skips_unplugged_and_refused_mics() {
+        // Three ticked, "webcam" unplugged: pressing on "desk" must wrap to "headset", not get stuck.
+        let mut audio = FakeAudio { default_mic: Some("desk".into()), ..Default::default() };
+        let mut cfg = config();
+        cfg.pc_actions = vec![("6".into(), SWITCH_MIC.into())];
+        cfg.mic_switch = vec!["headset".into(), "desk".into(), "webcam".into()];
+        let status = Shared::default();
+        {
+            let mut b = Bridge::new(link(&["K 6", "K 6"]), &mut audio, cfg.clone(), status.clone(), Box::new(|_| {}));
+            b.step().unwrap();
+            assert_eq!(b.audio.default_mic.as_deref(), Some("headset"));
+            std::thread::sleep(MIN_PUSH_GAP + Duration::from_millis(5));
+            b.step().unwrap();
+            assert_eq!(b.audio.default_mic.as_deref(), Some("desk"));
+        }
+        let missing = status.lock().mic_missing.clone();
+        assert_eq!(missing, vec![crate::audio::MicDevice { id: "webcam".into(), name: "Webcam mic".into() }]);
+
+        // A connected mic Windows refuses is passed over too.
+        let mut audio = FakeAudio { default_mic: Some("desk".into()), refuse: vec!["headset".into()], ..Default::default() };
+        cfg.mic_switch = vec!["desk".into(), "headset".into()];
+        let mut b = Bridge::new(link(&["K 6"]), &mut audio, cfg, Shared::default(), Box::new(|_| {}));
+        b.step().unwrap();
+        assert_eq!(b.audio.default_mic.as_deref(), Some("desk"), "nothing else to switch to");
     }
 
     #[test]

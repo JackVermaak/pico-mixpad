@@ -31,6 +31,10 @@ pub trait Audio {
     fn set_default_mic(&mut self, _id: &str) -> bool {
         false
     }
+    /// Name Windows remembers for a microphone, even one that's unplugged or turned off.
+    fn mic_name(&mut self, _id: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,13 +43,14 @@ pub struct MicDevice {
     pub name: String,
 }
 
-/// The microphone after the current default in `cycle` (the first one if the default isn't in it).
-pub fn next_in_cycle<'a>(cycle: &'a [String], current: Option<&str>) -> Option<&'a String> {
-    if cycle.is_empty() {
-        return None;
-    }
-    let pos = current.and_then(|c| cycle.iter().position(|id| id == c));
-    Some(&cycle[pos.map_or(0, |p| (p + 1) % cycle.len())])
+/// Every microphone in `cycle` other than the current one, in the order a "Switch mic" press
+/// should try them: starting after the current default and wrapping round.
+pub fn switch_order<'a>(cycle: &'a [String], current: Option<&str>) -> Vec<&'a String> {
+    let start = current.and_then(|c| cycle.iter().position(|id| id == c)).map_or(0, |p| p + 1);
+    (0..cycle.len())
+        .map(|i| &cycle[(start + i) % cycle.len()])
+        .filter(|id| Some(id.as_str()) != current)
+        .collect()
 }
 
 /// Stand-in used where Windows audio isn't available (tests, non-Windows builds).
@@ -73,16 +78,17 @@ pub use self::win::WindowsAudio;
 
 #[cfg(test)]
 mod tests {
-    use super::next_in_cycle;
+    use super::switch_order;
 
     #[test]
-    fn cycles_through_the_chosen_mics() {
-        let c: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
-        assert_eq!(next_in_cycle(&c, Some("a")).map(String::as_str), Some("b"));
-        assert_eq!(next_in_cycle(&c, Some("c")).map(String::as_str), Some("a"));
-        assert_eq!(next_in_cycle(&c, Some("other")).map(String::as_str), Some("a"));
-        assert_eq!(next_in_cycle(&c, None).map(String::as_str), Some("a"));
-        assert_eq!(next_in_cycle(&[], Some("a")), None);
+    fn switch_order_skips_the_current_mic_and_wraps() {
+        let cycle: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let ids = |v: Vec<&String>| v.into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(ids(switch_order(&cycle, Some("b"))), ["c", "a"]);
+        assert_eq!(ids(switch_order(&cycle, Some("c"))), ["a", "b"]);
+        assert_eq!(ids(switch_order(&cycle, Some("other"))), ["a", "b", "c"]);
+        assert_eq!(ids(switch_order(&cycle, None)), ["a", "b", "c"]);
+        assert!(switch_order(&[], Some("a")).is_empty());
     }
 }
 
@@ -357,9 +363,21 @@ mod win {
                     }
                 };
                 // Same as Windows' "Set as default device": all three roles.
-                [eConsole, eMultimedia, eCommunications]
-                    .into_iter()
-                    .all(|role| policy.SetDefaultEndpoint(PCWSTR(wide.as_ptr()), role).is_ok())
+                for role in [eConsole, eMultimedia, eCommunications] {
+                    if let Err(e) = policy.SetDefaultEndpoint(PCWSTR(wide.as_ptr()), role).ok() {
+                        log::warn!("Windows wouldn't make {id} the default microphone: {e}");
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+
+        fn mic_name(&mut self, id: &str) -> Option<String> {
+            let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                let device = self.enumerator.GetDevice(PCWSTR(wide.as_ptr())).ok()?;
+                device_info(&device).map(|d| d.name).filter(|n| n != id)
             }
         }
     }

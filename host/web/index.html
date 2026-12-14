@@ -394,8 +394,14 @@ function micSwitchEditor() {
     host.micSwitch = [...keep, ...host.micSwitch.filter(id => !known.includes(id))];   // keep unplugged ones
     render();
   })));
-  const missing = host.micSwitch.filter(id => !known.includes(id)).length;
-  if (missing) out.push(h("div", { class: "help" }, `${missing} ticked microphone${missing > 1 ? "s are" : " is"} unplugged right now and will be skipped.`));
+  // Ticked microphones that are unplugged or turned off: listed so they can be unticked.
+  const missingNames = Object.fromEntries((S.status.mic_missing || []).map(d => [d.id, d.name]));
+  const missing = host.micSwitch.filter(id => !known.includes(id));
+  missing.forEach(id => out.push(toggle(`${missingNames[id] || "Unknown microphone"}  (not connected)`, true, on => {
+    if (!on) host.micSwitch = host.micSwitch.filter(x => x !== id);
+    render();
+  })));
+  if (missing.length) out.push(h("div", { class: "help" }, `Microphones marked "not connected" are skipped until they're plugged in or turned back on. Untick them if you don't use them any more.`));
   if (devs.length && host.micSwitch.length < 2) out.push(h("div", { class: "note warn" }, "Tick at least two microphones."));
   out.push(h("div", { class: "help" }, "Each press makes the next ticked microphone the Windows default, and the pad's screen shows its name. Mic mute always acts on the one in use. Apps must use the Default input: in Discord, Voice & Video → Input Device → Default."));
   return out;
